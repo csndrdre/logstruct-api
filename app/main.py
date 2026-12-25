@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import os
 import urllib.error
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -24,7 +25,7 @@ from app.x402 import X402PaymentMiddleware, X402RouteSpec, openapi_x_payment_inf
 
 app = FastAPI(
     title="LogStruct Micro-API",
-    version="0.3.0",
+    version="0.4.0",
     description=(
         "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates "
         "and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) "
@@ -57,6 +58,27 @@ X402_ROUTES = {
     ),
 }
 app.add_middleware(X402PaymentMiddleware, routes=X402_ROUTES, has_alt_auth=has_valid_alt_auth)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["PAYMENT-REQUIRED", "PAYMENT-RESPONSE"],
+)
+
+STOREFRONT_URL = "https://csndrdre.github.io/agent-toolbox-mcp/"
+ALLOWED_CHECKOUT_BASES = ("https://csndrdre.github.io/agent-toolbox-mcp",)
+
+
+def _resolve_checkout_base(request: Request, return_base: str | None) -> str:
+    origin = str(request.base_url).rstrip("/")
+    if origin.startswith("http://") and not any(h in origin for h in ("127.0.0.1", "localhost", "testserver")):
+        origin = "https://" + origin.removeprefix("http://")
+    if return_base:
+        rb = return_base.strip().rstrip("/")
+        if any(rb == allowed or rb.startswith(allowed + "/") for allowed in ALLOWED_CHECKOUT_BASES) or rb == origin:
+            return rb
+    return origin
 
 
 class ParseLogsRequest(BaseModel):
@@ -81,7 +103,9 @@ class ClaimUsdcRequest(BaseModel):
 def _landing_html() -> str:
     pay_to = os.getenv("PAY_TO_BASE_ADDRESS", "0xAe2FA2aFd29b4d080BcA71D19e956931be45d136")
     pp_btn = (
-        f'<button class="btn paypal" id="buyBtn" onclick="buyWithPayPal()">Buy Instant API Key — ${get_pack_price_usd()} via PayPal</button>'
+        '<button class="btn" style="background:#0ea5e9;color:#fff;" onclick="buyWithPayPal(\'starter\')">$3 Starter (30d · 45 Tools)</button>'
+        f'<button class="btn paypal" id="buyBtn" onclick="buyWithPayPal(\'pro\')">Buy Instant API Key — ${get_pack_price_usd()} via PayPal</button>'
+        '<button class="btn" style="background:#8b5cf6;color:#fff;" onclick="buyWithPayPal(\'agency\')">$29 Agency (5x RPM)</button>'
         if is_paypal_configured()
         else '<a class="btn sec" href="/pricing">Pricing &amp; RapidAPI (/pricing)</a>'
     )
@@ -115,6 +139,10 @@ def _landing_html() -> str:
 </head>
 <body>
   <div class="wrap">
+    <div style="background:linear-gradient(90deg,#064e3b,#1e1b4b);border:1px solid #10b981;border-radius:10px;padding:10px 14px;margin-bottom:18px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:0.9rem;">
+      <span><strong>One Key = All 45 Tools:</strong> Your LogStruct key also unlocks Agent Toolbox (20), Data Forge (20), CSV Doctor (2) &amp; Page2MD (1).</span>
+      <a href="{STOREFRONT_URL}" style="color:#6ee7b7;font-weight:700;text-decoration:none;">Browse Full 45-Tool Storefront &rarr;</a>
+    </div>
     <h1>LogStruct Micro-API</h1>
     <p class="sub">Deterministic sub-10ms API to parse Nginx/Apache/Syslog/JSONL logs with error-rate &amp; p95 latency summaries, or extract money amounts, invoice IDs, emails, URLs, and IPs from messy receipts &amp; emails.</p>
     <div class="actions">
@@ -142,7 +170,7 @@ def _landing_html() -> str:
     <div class="card" style="margin-top:18px;">
       <h2>Instant Self-Serve Base Mainnet USDC Unlock (No Account Needed)</h2>
       <div style="color:#93a3c7; font-size:0.9rem; margin-bottom:10px;">
-        Send <strong>1+ USDC</strong> (Starter, 30d) or <strong>10+ USDC</strong> (Pro, 1 yr) on <strong>Base Mainnet</strong> to <code>{pay_to}</code>, then paste your tx hash for an immediate <code>X-API-Key</code>:
+        Send <strong>1+ USDC</strong> (Starter, 30d), <strong>10+ USDC</strong> (Pro, 1 yr), or <strong>25+ USDC</strong> (Agency, 1 yr 5x RPM) on <strong>Base Mainnet</strong> to <code>{pay_to}</code>, then paste your tx hash for an immediate all-45-tools <code>X-API-Key</code> (or pay $0.01/call via x402):
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:8px;">
         <input id="usdcTx" type="text" placeholder="0x... Base Mainnet USDC tx hash" style="flex:1; min-width:260px; background:#090d1a; color:#e6ecf8; border:1px solid #253052; border-radius:8px; padding:10px 12px; font-family:ui-monospace,Consolas,monospace; font-size:13px;" />
@@ -171,8 +199,8 @@ def _landing_html() -> str:
       banner.className = 'banner';
       banner.innerHTML = '<strong>Verified ' + data.amount_usdc + ' USDC!</strong> Save your <code>X-API-Key</code>:<div class="keybox">' + data.api_key + '</div>';
     }}
-    async function buyWithPayPal() {{
-      const res = await fetch('/v1/billing/paypal/create-order', {{ method: 'POST' }});
+    async function buyWithPayPal(tier='pro') {{
+      const res = await fetch('/v1/billing/paypal/create-order?tier=' + encodeURIComponent(tier), {{ method: 'POST' }});
       const data = await res.json();
       if (res.ok && data.approve_url) window.location.href = data.approve_url;
     }}
@@ -217,15 +245,16 @@ def llms_txt(request: Request) -> str:
     return (
         f"# LogStruct Micro-API (v{app.version})\n\n"
         "> Deterministic sub-10ms server log parser (Nginx/Apache/Syslog/JSONL/key=value) and invoice/text entity extractor.\n\n"
-        "## Paid Endpoints ($0.02 USDC/call via x402 v2 on Base & Solana Mainnet)\n"
+        "## Paid Endpoints ($0.01 USDC/call via x402 v2 on Base & Solana Mainnet)\n"
         f"- POST {origin}/v1/parse-logs — Parse mixed server/app logs with error rates & p95 latency stats.\n"
         f"- POST {origin}/v1/extract-entities — Extract money amounts, invoice IDs, emails, URLs, IPs, dates & UUIDs.\n\n"
         "## Discovery & Payment\n"
+        f"- Full 45-Tool Storefront & Unified Key Checkout: {STOREFRONT_URL}\n"
         f"- OpenAPI 3.1: {origin}/openapi.json\n"
         f"- x402 Discovery: {origin}/.well-known/x402\n"
         f"- Base Mainnet USDC payTo: {pay_base}\n"
         f"- Solana Mainnet USDC payTo: {pay_sol}\n"
-        f"- Self-Serve Base USDC Pass ($1 Starter / $10 Pro) & $10 PayPal Checkout: {origin}/\n"
+        f"- Self-Serve Unified 45-Tool Pass: PayPal ($3 Starter / $10 Pro / $29 Agency) or Base USDC ($1 / $10 / $25) at {origin}/\n"
         "- MCP Server (all 45 suite tools): npx -y github:csndrdre/agent-toolbox-mcp\n"
     )
 
@@ -277,12 +306,16 @@ def usdc_claim(payload: ClaimUsdcRequest) -> dict:
 
 
 @app.post("/v1/billing/paypal/create-order")
-def pp_create(request: Request) -> dict:
+def pp_create(
+    request: Request,
+    tier: str = Query(default="pro"),
+    return_base: str | None = Query(default=None),
+) -> dict:
     if not is_paypal_configured():
         raise HTTPException(status_code=503, detail="PayPal checkout is not configured yet.")
-    base = str(request.base_url).rstrip("/")
+    base = _resolve_checkout_base(request, return_base)
     try:
-        return create_paypal_order(f"{base}/?paypal_return=1", f"{base}/?paypal_cancel=1")
+        return create_paypal_order(f"{base}/?paypal_return=1", f"{base}/?paypal_cancel=1", tier=tier)
     except urllib.error.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"PayPal API error ({exc.code}).") from exc
 
@@ -314,10 +347,10 @@ def demo_extract_entities(payload: ExtractEntitiesRequest, _caller: str = Depend
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-X402_RESPONSES = {402: {"description": "Payment Required — x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"}}
+X402_RESPONSES = {402: {"description": "Payment Required — x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.01/call)"}}
 
 
-@app.post("/v1/parse-logs", openapi_extra=openapi_x_payment_info("0.02"), responses=X402_RESPONSES)
+@app.post("/v1/parse-logs", openapi_extra=openapi_x_payment_info("0.01"), responses=X402_RESPONSES)
 def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.log_text.encode("utf-8")) > limit:
@@ -325,7 +358,7 @@ def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify
     return parse_logs(payload.log_text, redact_pii=payload.redact_pii)
 
 
-@app.post("/v1/extract-entities", openapi_extra=openapi_x_payment_info("0.02"), responses=X402_RESPONSES)
+@app.post("/v1/extract-entities", openapi_extra=openapi_x_payment_info("0.01"), responses=X402_RESPONSES)
 def extract_entities_endpoint(payload: ExtractEntitiesRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.text.encode("utf-8")) > limit:

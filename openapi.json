@@ -3,7 +3,7 @@
   "info": {
     "title": "LogStruct Micro-API",
     "description": "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) from messy text. Deterministic, zero LLM cost. For binary PDF OCR, use a PDF OCR service instead.",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "paths": {
     "/health": {
@@ -122,15 +122,53 @@
       "post": {
         "summary": "Pp Create",
         "operationId": "pp_create_v1_billing_paypal_create_order_post",
+        "parameters": [
+          {
+            "name": "tier",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "pro",
+              "title": "Tier"
+            }
+          },
+          {
+            "name": "return_base",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Base"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Pp Create V1 Billing Paypal Create Order Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -256,7 +294,7 @@
             }
           },
           "402": {
-            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"
+            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.01/call)"
           },
           "422": {
             "description": "Validation Error",
@@ -274,7 +312,7 @@
             "x402"
           ],
           "pricingMode": "fixed",
-          "price": "0.02",
+          "price": "0.01",
           "currency": "USD",
           "networks": [
             "eip155:8453",
@@ -361,7 +399,7 @@
             }
           },
           "402": {
-            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"
+            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.01/call)"
           },
           "422": {
             "description": "Validation Error",
@@ -379,7 +417,7 @@
             "x402"
           ],
           "pricingMode": "fixed",
-          "price": "0.02",
+          "price": "0.01",
           "currency": "USD",
           "networks": [
             "eip155:8453",

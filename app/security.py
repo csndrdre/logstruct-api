@@ -35,12 +35,25 @@ def get_payment_info() -> dict[str, Any]:
     pay_to_base = os.getenv("PAY_TO_BASE_ADDRESS", "").strip()
     pack_price = get_pack_price_usd()
     info: dict[str, Any] = {
-        "pricing_model": "usdc_instant_or_paypal_or_rapidapi",
-        "paypal_checkout": {"enabled": is_paypal_configured(), "environment": get_paypal_env(), "pack_price_usd": pack_price},
+        "pricing_model": "x402_per_call_or_unified_45_tool_pass_or_rapidapi",
+        "unified_scope": "all_45_tools_across_5_services",
+        "storefront_url": "https://csndrdre.github.io/agent-toolbox-mcp/",
+        "x402_per_call_usd": "0.01",
+        "paypal_checkout": {
+            "enabled": is_paypal_configured(),
+            "environment": get_paypal_env(),
+            "pack_price_usd": pack_price,
+            "create_order_endpoint": "/v1/billing/paypal/create-order?tier=starter|pro|agency",
+            "tiers": {
+                "starter": {"price_usd": "3.00", "valid_days": 30, "scope": "all_45_tools"},
+                "pro": {"price_usd": pack_price, "valid_days": 365, "scope": "all_45_tools"},
+                "agency": {"price_usd": "29.00", "valid_days": 365, "rpm_multiplier": 5, "scope": "all_45_tools"},
+            },
+        },
         "tiers": [
-            {"name": "Basic (Free)", "price_usd_month": 0, "requests_per_month": 100},
-            {"name": "Starter (Base USDC)", "price_usdc_one_time": 1.0, "valid_days": 30},
-            {"name": "Pro (Base USDC / PayPal / RapidAPI)", "price_usd": float(pack_price), "valid_days": 365},
+            {"name": "Starter Pass (PayPal)", "price_usd_one_time": 3.0, "valid_days": 30, "scope": "all_45_tools"},
+            {"name": "Pro (Base USDC / PayPal)", "price_usd": float(pack_price), "valid_days": 365, "scope": "all_45_tools"},
+            {"name": "Agency (PayPal / 25+ USDC, 5x RPM)", "price_usd": 29.0, "valid_days": 365, "scope": "all_45_tools"},
         ],
     }
     if pay_to_base:
@@ -48,7 +61,9 @@ def get_payment_info() -> dict[str, Any]:
             "scheme": "exact", "network": "base-mainnet", "chain_id": 8453, "asset": "USDC",
             "token_contract": BASE_USDC_CONTRACT, "decimals": 6, "pay_to": pay_to_base,
             "instant_claim_endpoint": "/v1/billing/usdc/claim",
-            "starter_pack_usdc": "1.00 (30 days)", "pro_pack_usdc": "10.00 (365 days)",
+            "starter_pack_usdc": "1.00 (30 days, all 45 tools)",
+            "pro_pack_usdc": "10.00 (365 days, all 45 tools)",
+            "agency_pack_usdc": "25.00 (365 days, 5x RPM, all 45 tools)",
         }
     return info
 
@@ -106,6 +121,7 @@ def verify_access(
     signed_enabled = is_paypal_configured() or bool(os.getenv("TOKEN_SIGNING_SECRET", "").strip())
 
     caller_id: str | None = None
+    rpm_mult = 1
     if rapid_secret or valid_keys or signed_enabled:
         authorized = False
         if rapid_secret and x_rapidapi_proxy_secret and hmac.compare_digest(x_rapidapi_proxy_secret, rapid_secret):
@@ -119,6 +135,8 @@ def verify_access(
             claims = verify_signed_api_key(x_api_key)
             if claims:
                 authorized, caller_id = True, f"signed:{claims.get('ord', 'user')}"
+                if claims.get("tier") in ("agency", "usdc_agency"):
+                    rpm_mult = 5
         if not authorized:
             if os.getenv("PAY_TO_BASE_ADDRESS", "").strip() or is_paypal_configured():
                 raise HTTPException(status_code=402, detail={"error": "Payment or API key required", "payment": get_payment_info()})
@@ -126,5 +144,5 @@ def verify_access(
     else:
         caller_id = f"dev:{request.client.host if request.client else 'local'}"
 
-    _enforce_rate_limit(caller_id, int(os.getenv("RATE_LIMIT_RPM", str(RATE_LIMIT_RPM))))
+    _enforce_rate_limit(caller_id, int(os.getenv("RATE_LIMIT_RPM", str(RATE_LIMIT_RPM))) * rpm_mult)
     return caller_id
