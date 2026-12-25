@@ -3,7 +3,7 @@
   "info": {
     "title": "LogStruct Micro-API",
     "description": "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) from messy text. Deterministic, zero LLM cost. For binary PDF OCR, use a PDF OCR service instead.",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "paths": {
     "/health": {
@@ -255,6 +255,9 @@
               }
             }
           },
+          "402": {
+            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -356,6 +359,9 @@
                 }
               }
             }
+          },
+          "402": {
+            "description": "Payment Required \u2014 x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"
           },
           "422": {
             "description": "Validation Error",

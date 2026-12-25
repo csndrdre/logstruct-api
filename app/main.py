@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import urllib.error
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.billing import (
@@ -24,7 +24,7 @@ from app.x402 import X402PaymentMiddleware, X402RouteSpec, openapi_x_payment_inf
 
 app = FastAPI(
     title="LogStruct Micro-API",
-    version="0.2.0",
+    version="0.3.0",
     description=(
         "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates "
         "and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) "
@@ -79,7 +79,7 @@ class ClaimUsdcRequest(BaseModel):
 
 
 def _landing_html() -> str:
-    pay_to = os.getenv("PAY_TO_BASE_ADDRESS", "0x314DA6322525A9fD545bA43f06c5e71fC32c061f")
+    pay_to = os.getenv("PAY_TO_BASE_ADDRESS", "0xAe2FA2aFd29b4d080BcA71D19e956931be45d136")
     pp_btn = (
         f'<button class="btn paypal" id="buyBtn" onclick="buyWithPayPal()">Buy Instant API Key — ${get_pack_price_usd()} via PayPal</button>'
         if is_paypal_configured()
@@ -176,6 +176,27 @@ def _landing_html() -> str:
       const data = await res.json();
       if (res.ok && data.approve_url) window.location.href = data.approve_url;
     }}
+    (async function handlePayPalReturn() {{
+      const params = new URLSearchParams(window.location.search);
+      const orderId = params.get('token');
+      if (params.get('paypal_return') === '1' && orderId) {{
+        const banner = document.getElementById('payBanner');
+        banner.style.display = 'block';
+        banner.textContent = 'Finalizing PayPal payment and issuing your API key...';
+        try {{
+          const res = await fetch('/v1/billing/paypal/capture-order', {{
+            method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ order_id: orderId }})
+          }});
+          const data = await res.json();
+          if (!res.ok) {{ banner.className = 'banner err'; banner.textContent = 'Capture error: ' + JSON.stringify(data); return; }}
+          banner.className = 'banner';
+          banner.innerHTML = '<strong>Payment confirmed ($' + data.amount_usd + ' USD)!</strong> Save your <code>X-API-Key</code>:<div class="keybox">' + data.api_key + '</div>';
+          window.history.replaceState({{}}, document.title, '/');
+        }} catch (e) {{
+          banner.className = 'banner err'; banner.textContent = 'Capture error: ' + e;
+        }}
+      }}
+    }})();
   </script>
 </body>
 </html>"""
@@ -184,6 +205,29 @@ def _landing_html() -> str:
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def landing() -> str:
     return _landing_html()
+
+
+@app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+def llms_txt(request: Request) -> str:
+    origin = str(request.base_url).rstrip("/")
+    if origin.startswith("http://") and not any(h in origin for h in ("127.0.0.1", "localhost", "testserver")):
+        origin = "https://" + origin.removeprefix("http://")
+    pay_base = os.getenv("PAY_TO_BASE_ADDRESS", "0xAe2FA2aFd29b4d080BcA71D19e956931be45d136")
+    pay_sol = os.getenv("PAY_TO_SOLANA_ADDRESS", "Bdtmoydvkpxjf3Prn87YAr9eCWc7b36DpnWWUrSPf2bp")
+    return (
+        f"# LogStruct Micro-API (v{app.version})\n\n"
+        "> Deterministic sub-10ms server log parser (Nginx/Apache/Syslog/JSONL/key=value) and invoice/text entity extractor.\n\n"
+        "## Paid Endpoints ($0.02 USDC/call via x402 v2 on Base & Solana Mainnet)\n"
+        f"- POST {origin}/v1/parse-logs — Parse mixed server/app logs with error rates & p95 latency stats.\n"
+        f"- POST {origin}/v1/extract-entities — Extract money amounts, invoice IDs, emails, URLs, IPs, dates & UUIDs.\n\n"
+        "## Discovery & Payment\n"
+        f"- OpenAPI 3.1: {origin}/openapi.json\n"
+        f"- x402 Discovery: {origin}/.well-known/x402\n"
+        f"- Base Mainnet USDC payTo: {pay_base}\n"
+        f"- Solana Mainnet USDC payTo: {pay_sol}\n"
+        f"- Self-Serve Base USDC Pass ($1 Starter / $10 Pro) & $10 PayPal Checkout: {origin}/\n"
+        "- MCP Server (all 45 suite tools): npx -y github:csndrdre/agent-toolbox-mcp\n"
+    )
 
 
 @app.get("/health")
@@ -270,7 +314,10 @@ def demo_extract_entities(payload: ExtractEntitiesRequest, _caller: str = Depend
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/v1/parse-logs", openapi_extra=openapi_x_payment_info("0.02"))
+X402_RESPONSES = {402: {"description": "Payment Required — x402 v2 USDC offer on Base Mainnet & Solana Mainnet ($0.02/call)"}}
+
+
+@app.post("/v1/parse-logs", openapi_extra=openapi_x_payment_info("0.02"), responses=X402_RESPONSES)
 def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.log_text.encode("utf-8")) > limit:
@@ -278,7 +325,7 @@ def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify
     return parse_logs(payload.log_text, redact_pii=payload.redact_pii)
 
 
-@app.post("/v1/extract-entities", openapi_extra=openapi_x_payment_info("0.02"))
+@app.post("/v1/extract-entities", openapi_extra=openapi_x_payment_info("0.02"), responses=X402_RESPONSES)
 def extract_entities_endpoint(payload: ExtractEntitiesRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.text.encode("utf-8")) > limit:
