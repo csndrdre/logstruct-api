@@ -21,11 +21,12 @@ from app.billing import (
 )
 from app.parser import extract_entities, parse_logs
 from app.security import DEMO_MAX_BYTES, MAX_TEXT_BYTES, get_auth_mode, get_payment_info, has_valid_alt_auth, verify_access, verify_demo_access
+from app.mcp_http import McpPromptDef, McpToolDef, mount_mcp_http
 from app.x402 import X402PaymentMiddleware, X402RouteSpec, openapi_x_payment_info
 
 app = FastAPI(
     title="LogStruct Micro-API",
-    version="0.4.0",
+    version="0.5.0",
     description=(
         "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates "
         "and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) "
@@ -63,7 +64,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["PAYMENT-REQUIRED", "PAYMENT-RESPONSE"],
+    expose_headers=["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "Mcp-Session-Id"],
 )
 
 STOREFRONT_URL = "https://csndrdre.github.io/agent-toolbox-mcp/"
@@ -255,7 +256,8 @@ def llms_txt(request: Request) -> str:
         f"- Base Mainnet USDC payTo: {pay_base}\n"
         f"- Solana Mainnet USDC payTo: {pay_sol}\n"
         f"- Self-Serve Unified 45-Tool Pass: PayPal ($3 Starter / $10 Pro / $29 Agency) or Base USDC ($1 / $10 / $25) at {origin}/\n"
-        "- MCP Server (all 45 suite tools): npx -y github:csndrdre/agent-toolbox-mcp\n"
+        f"- Remote Streamable HTTP MCP Endpoint: {origin}/mcp\n"
+        "- Local stdio MCP Server (all 45 suite tools): npx -y github:csndrdre/agent-toolbox-mcp\n"
     )
 
 
@@ -367,3 +369,48 @@ def extract_entities_endpoint(payload: ExtractEntitiesRequest, _caller: str = De
         return extract_entities(payload.text, custom_pattern=payload.custom_pattern, redact_cards=payload.redact_cards)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _mcp_demo_logstruct(a: dict) -> dict:
+    mode = str(a.get("mode", "logs"))
+    txt = str(a.get("text") or a.get("log_text") or "")
+    if len(txt.encode("utf-8")) > DEMO_MAX_BYTES:
+        raise ValueError(f"Demo input limited to {DEMO_MAX_BYTES} bytes.")
+    if mode == "entities":
+        return extract_entities(txt)
+    return parse_logs(txt, redact_pii=bool(a.get("redact_pii", False)))
+
+
+def _mcp_parse_logs(a: dict) -> dict:
+    req = ParseLogsRequest(**a)
+    limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
+    if len(req.log_text.encode("utf-8")) > limit:
+        raise ValueError(f"Payload exceeds {limit} bytes.")
+    return parse_logs(req.log_text, redact_pii=req.redact_pii)
+
+
+def _mcp_extract_entities(a: dict) -> dict:
+    req = ExtractEntitiesRequest(**a)
+    limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
+    if len(req.text.encode("utf-8")) > limit:
+        raise ValueError(f"Payload exceeds {limit} bytes.")
+    return extract_entities(req.text, custom_pattern=req.custom_pattern, redact_cards=req.redact_cards)
+
+
+mount_mcp_http(
+    app,
+    server_name="logstruct-api",
+    server_version=app.version,
+    price_label="$0.01",
+    tools=[
+        McpToolDef("list_payment_options", "List Payment & Unified Key Options", "Return $3/$10/$29 unified 45-tool checkout and x402 Base/Solana USDC pricing.", {"type": "object", "properties": {}}, lambda _a: get_payment_info(), x402_path=None),
+        McpToolDef("demo_parse_or_extract", "Free Log & Entity Sandbox (<=12 KB)", "Parse server logs or extract money/invoice/email entities (<=12 KB) for free without an API key.", {"type": "object", "properties": {"mode": {"type": "string", "enum": ["logs", "entities"]}, "text": {"type": "string"}}, "required": ["text"]}, _mcp_demo_logstruct, x402_path=None),
+        McpToolDef("log_parse", "Parse Mixed Server Logs + p95 Latency Stats", X402_ROUTES[("POST", "/v1/parse-logs")].description, X402_ROUTES[("POST", "/v1/parse-logs")].input_schema, _mcp_parse_logs, x402_path="/v1/parse-logs"),
+        McpToolDef("extract_entities", "Extract Money, Invoices, Emails, IPs & Dates", X402_ROUTES[("POST", "/v1/extract-entities")].description, X402_ROUTES[("POST", "/v1/extract-entities")].input_schema, _mcp_extract_entities, x402_path="/v1/extract-entities"),
+    ],
+    x402_routes=X402_ROUTES,
+    prompts=[
+        McpPromptDef("triage_server_logs_and_invoices", "Parse raw server logs for 5xx spikes & p95 latency and extract invoice/money entities.", [{"name": "log_text", "description": "Raw server log text", "required": True}], lambda a: f"Call log_parse and extract_entities on these logs and summarize error rates, slow endpoints, and affected invoices:\n\n{a.get('log_text', '')}"),
+    ],
+    llms_builder=llms_txt,
+)

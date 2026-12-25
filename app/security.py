@@ -90,12 +90,26 @@ def verify_demo_access(request: Request) -> str:
     return f"demo:{host}"
 
 
+def extract_api_key(request: Request, x_api_key: str | None = None) -> str | None:
+    if x_api_key and x_api_key.strip():
+        return x_api_key.strip()
+    hdr = request.headers.get("x-api-key")
+    if hdr and hdr.strip():
+        return hdr.strip()
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        tok = auth[7:].strip()
+        if tok:
+            return tok
+    return None
+
+
 def has_valid_alt_auth(request: Request) -> bool:
     rapid_secret = os.getenv("RAPIDAPI_PROXY_SECRET", "").strip()
     valid_keys = [k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()]
     signed_enabled = is_paypal_configured() or bool(os.getenv("TOKEN_SIGNING_SECRET", "").strip())
     hdr_rapid = request.headers.get("x-rapidapi-proxy-secret")
-    hdr_key = request.headers.get("x-api-key")
+    hdr_key = extract_api_key(request)
     if rapid_secret and hdr_rapid and hmac.compare_digest(hdr_rapid, rapid_secret):
         return True
     if valid_keys and hdr_key and any(hmac.compare_digest(hdr_key, vk) for vk in valid_keys):
@@ -116,6 +130,7 @@ def verify_access(
         _enforce_rate_limit(caller_id, int(os.getenv("RATE_LIMIT_RPM", str(RATE_LIMIT_RPM))))
         return caller_id
 
+    key_val = extract_api_key(request, x_api_key)
     rapid_secret = os.getenv("RAPIDAPI_PROXY_SECRET", "").strip()
     valid_keys = [k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()]
     signed_enabled = is_paypal_configured() or bool(os.getenv("TOKEN_SIGNING_SECRET", "").strip())
@@ -126,13 +141,13 @@ def verify_access(
         authorized = False
         if rapid_secret and x_rapidapi_proxy_secret and hmac.compare_digest(x_rapidapi_proxy_secret, rapid_secret):
             authorized, caller_id = True, f"rapidapi:{x_rapidapi_user or 'anon'}"
-        if not authorized and valid_keys and x_api_key:
+        if not authorized and valid_keys and key_val:
             for vk in valid_keys:
-                if hmac.compare_digest(x_api_key, vk):
+                if hmac.compare_digest(key_val, vk):
                     authorized, caller_id = True, f"apikey:{vk[:8]}"
                     break
-        if not authorized and signed_enabled and x_api_key:
-            claims = verify_signed_api_key(x_api_key)
+        if not authorized and signed_enabled and key_val:
+            claims = verify_signed_api_key(key_val)
             if claims:
                 authorized, caller_id = True, f"signed:{claims.get('ord', 'user')}"
                 if claims.get("tier") in ("agency", "usdc_agency"):
@@ -140,7 +155,7 @@ def verify_access(
         if not authorized:
             if os.getenv("PAY_TO_BASE_ADDRESS", "").strip() or is_paypal_configured():
                 raise HTTPException(status_code=402, detail={"error": "Payment or API key required", "payment": get_payment_info()})
-            raise HTTPException(status_code=401, detail="Unauthorized. Provide X-API-Key or route via RapidAPI.")
+            raise HTTPException(status_code=401, detail="Unauthorized. Provide X-API-Key / Bearer token or route via RapidAPI.")
     else:
         caller_id = f"dev:{request.client.host if request.client else 'local'}"
 

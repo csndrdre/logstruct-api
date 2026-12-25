@@ -3,7 +3,7 @@
   "info": {
     "title": "LogStruct Micro-API",
     "description": "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) from messy text. Deterministic, zero LLM cost. For binary PDF OCR, use a PDF OCR service instead.",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/health": {

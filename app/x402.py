@@ -134,7 +134,7 @@ def _facilitator_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def verify_and_settle_x402_header(header_val: str, accepts: list[dict[str, Any]]) -> dict[str, Any]:
+def verify_x402_header(header_val: str, accepts: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     raw_b64 = header_val.strip()
     pad = "=" * ((4 - len(raw_b64) % 4) % 4)
     try:
@@ -152,10 +152,19 @@ def verify_and_settle_x402_header(header_val: str, accepts: list[dict[str, Any]]
     ver = _facilitator_post("/verify", req_body)
     if not ver.get("isValid"):
         raise ValueError(f"Facilitator rejected payment: {ver.get('invalidReason', 'invalid')}")
+    return ver, req_body
+
+
+def settle_x402_payment(req_body: dict[str, Any]) -> dict[str, Any]:
     settle = _facilitator_post("/settle", req_body)
     if not settle.get("success"):
         raise ValueError(f"Facilitator settlement failed: {settle.get('errorReason', 'settlement_failed')}")
     return settle
+
+
+def verify_and_settle_x402_header(header_val: str, accepts: list[dict[str, Any]]) -> dict[str, Any]:
+    _, req_body = verify_x402_header(header_val, accepts)
+    return settle_x402_payment(req_body)
 
 
 def openapi_x_payment_info(price_usd: str = "0.01") -> dict[str, Any]:
@@ -184,16 +193,24 @@ class X402PaymentMiddleware(BaseHTTPMiddleware):
         pay_hdr = request.headers.get("payment-signature") or request.headers.get("x-payment")
         if pay_hdr:
             try:
-                settlement = verify_and_settle_x402_header(pay_hdr, accepts)
+                ver, req_body = verify_x402_header(pay_hdr, accepts)
             except (ValueError, urllib.error.URLError, TimeoutError) as exc:
                 offer = build_payment_required_offer(request, spec)
                 offer["error"] = str(exc)
                 encoded = base64.b64encode(json.dumps(offer, separators=(",", ":")).encode("utf-8")).decode("ascii")
                 return JSONResponse(status_code=402, content=offer, headers={"PAYMENT-REQUIRED": encoded})
             request.state.x402_paid = True
-            request.state.x402_payer = str(settlement.get("payer") or "x402")
+            request.state.x402_payer = str(ver.get("payer") or "x402")
             response = await call_next(request)
-            response.headers["PAYMENT-RESPONSE"] = base64.b64encode(json.dumps(settlement, separators=(",", ":")).encode("utf-8")).decode("ascii")
+            if 200 <= response.status_code < 300:
+                try:
+                    settlement = settle_x402_payment(req_body)
+                except (ValueError, urllib.error.URLError, TimeoutError) as exc:
+                    offer = build_payment_required_offer(request, spec)
+                    offer["error"] = str(exc)
+                    encoded = base64.b64encode(json.dumps(offer, separators=(",", ":")).encode("utf-8")).decode("ascii")
+                    return JSONResponse(status_code=402, content=offer, headers={"PAYMENT-REQUIRED": encoded})
+                response.headers["PAYMENT-RESPONSE"] = base64.b64encode(json.dumps(settlement, separators=(",", ":")).encode("utf-8")).decode("ascii")
             return response
 
         offer = build_payment_required_offer(request, spec)
