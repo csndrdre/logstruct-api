@@ -19,17 +19,44 @@ from app.billing import (
     verify_base_usdc_tx_and_issue_key,
 )
 from app.parser import extract_entities, parse_logs
-from app.security import DEMO_MAX_BYTES, MAX_TEXT_BYTES, get_auth_mode, get_payment_info, verify_access, verify_demo_access
+from app.security import DEMO_MAX_BYTES, MAX_TEXT_BYTES, get_auth_mode, get_payment_info, has_valid_alt_auth, verify_access, verify_demo_access
+from app.x402 import X402PaymentMiddleware, X402RouteSpec, openapi_x_payment_info
 
 app = FastAPI(
     title="LogStruct Micro-API",
-    version="0.1.0",
+    version="0.2.0",
     description=(
         "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates "
         "and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) "
-        "from messy text—deterministic, sub-10ms, zero LLM token cost."
+        "from messy text. Deterministic, zero LLM cost. For binary PDF OCR, use a PDF OCR service instead."
     ),
 )
+
+X402_ROUTES = {
+    ("POST", "/v1/parse-logs"): X402RouteSpec(
+        method="POST",
+        path="/v1/parse-logs",
+        description=(
+            "Parse mixed Nginx/Apache, Syslog, JSONL, key=value, and app logs into structured JSON entries plus error rate and p95 latency summary. "
+            "Takes log_text and optional redact_pii. For unstructured invoice/email entity extraction, use POST /v1/extract-entities instead."
+        ),
+        input_example={"log_text": '2026-12-25T14:20:02Z ERROR [billing] timeout retries=3\n', "redact_pii": True},
+        output_example={"summary": {"total_lines_parsed": 1, "error_rate_percent": 100.0}, "entries": [{"level": "ERROR", "component": "billing"}]},
+        input_schema={"type": "object", "properties": {"log_text": {"type": "string"}, "redact_pii": {"type": "boolean"}}, "required": ["log_text"]},
+    ),
+    ("POST", "/v1/extract-entities"): X402RouteSpec(
+        method="POST",
+        path="/v1/extract-entities",
+        description=(
+            "Extract structured business entities (money amounts, invoice IDs, emails, URLs, IPv4, dates, UUIDs, semver, masked cards) and optional safe custom regex from raw text. "
+            "Takes text and optional custom_pattern. For server log line parsing, use POST /v1/parse-logs instead."
+        ),
+        input_example={"text": "Invoice INV-2026-881 due for $149.50 to billing@acme.io"},
+        output_example={"counts": {"emails": 1, "money_amounts": 1}, "entities": {"emails": ["billing@acme.io"], "money_amounts": [{"currency": "USD", "value": 149.5}]}},
+        input_schema={"type": "object", "properties": {"text": {"type": "string"}, "custom_pattern": {"type": "string"}}, "required": ["text"]},
+    ),
+}
+app.add_middleware(X402PaymentMiddleware, routes=X402_ROUTES, has_alt_auth=has_valid_alt_auth)
 
 
 class ParseLogsRequest(BaseModel):
@@ -173,6 +200,14 @@ def pricing() -> dict:
     return get_payment_info()
 
 
+@app.get("/.well-known/x402", include_in_schema=False)
+def x402_discovery(request: Request) -> dict:
+    origin = str(request.base_url).rstrip("/")
+    if origin.startswith("http://") and not any(h in origin for h in ("127.0.0.1", "localhost", "testserver")):
+        origin = "https://" + origin.removeprefix("http://")
+    return {"version": 1, "resources": [f"{origin}/v1/parse-logs", f"{origin}/v1/extract-entities"]}
+
+
 @app.get("/.well-known/x402.json")
 def x402_manifest() -> dict:
     return {
@@ -235,7 +270,7 @@ def demo_extract_entities(payload: ExtractEntitiesRequest, _caller: str = Depend
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/v1/parse-logs")
+@app.post("/v1/parse-logs", openapi_extra=openapi_x_payment_info("0.02"))
 def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.log_text.encode("utf-8")) > limit:
@@ -243,7 +278,7 @@ def parse_logs_endpoint(payload: ParseLogsRequest, _caller: str = Depends(verify
     return parse_logs(payload.log_text, redact_pii=payload.redact_pii)
 
 
-@app.post("/v1/extract-entities")
+@app.post("/v1/extract-entities", openapi_extra=openapi_x_payment_info("0.02"))
 def extract_entities_endpoint(payload: ExtractEntitiesRequest, _caller: str = Depends(verify_access)) -> dict:
     limit = int(os.getenv("MAX_TEXT_BYTES", str(MAX_TEXT_BYTES)))
     if len(payload.text.encode("utf-8")) > limit:

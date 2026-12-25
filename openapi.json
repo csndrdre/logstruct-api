@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LogStruct Micro-API",
-    "description": "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) from messy text\u2014deterministic, sub-10ms, zero LLM token cost.",
-    "version": "0.1.0"
+    "description": "Parse server logs (Nginx/Apache, Syslog, JSONL, key=value, app logs) into structured JSON with error rates and p95 latency stats, or extract business entities (money amounts, invoice IDs, emails, URLs, IPs, dates) from messy text. Deterministic, zero LLM cost. For binary PDF OCR, use a PDF OCR service instead.",
+    "version": "0.2.0"
   },
   "paths": {
     "/health": {
@@ -265,6 +265,18 @@
               }
             }
           }
+        },
+        "x-payment-info": {
+          "protocols": [
+            "x402"
+          ],
+          "pricingMode": "fixed",
+          "price": "0.02",
+          "currency": "USD",
+          "networks": [
+            "eip155:8453",
+            "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+          ]
         }
       }
     },
@@ -355,6 +367,18 @@
               }
             }
           }
+        },
+        "x-payment-info": {
+          "protocols": [
+            "x402"
+          ],
+          "pricingMode": "fixed",
+          "price": "0.02",
+          "currency": "USD",
+          "networks": [
+            "eip155:8453",
+            "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+          ]
         }
       }
     }

@@ -75,12 +75,32 @@ def verify_demo_access(request: Request) -> str:
     return f"demo:{host}"
 
 
+def has_valid_alt_auth(request: Request) -> bool:
+    rapid_secret = os.getenv("RAPIDAPI_PROXY_SECRET", "").strip()
+    valid_keys = [k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()]
+    signed_enabled = is_paypal_configured() or bool(os.getenv("TOKEN_SIGNING_SECRET", "").strip())
+    hdr_rapid = request.headers.get("x-rapidapi-proxy-secret")
+    hdr_key = request.headers.get("x-api-key")
+    if rapid_secret and hdr_rapid and hmac.compare_digest(hdr_rapid, rapid_secret):
+        return True
+    if valid_keys and hdr_key and any(hmac.compare_digest(hdr_key, vk) for vk in valid_keys):
+        return True
+    if signed_enabled and hdr_key and verify_signed_api_key(hdr_key):
+        return True
+    return False
+
+
 def verify_access(
     request: Request,
     x_api_key: str | None = Header(default=None),
     x_rapidapi_proxy_secret: str | None = Header(default=None),
     x_rapidapi_user: str | None = Header(default=None),
 ) -> str:
+    if getattr(request.state, "x402_paid", False):
+        caller_id = f"x402:{getattr(request.state, 'x402_payer', 'payer')}"
+        _enforce_rate_limit(caller_id, int(os.getenv("RATE_LIMIT_RPM", str(RATE_LIMIT_RPM))))
+        return caller_id
+
     rapid_secret = os.getenv("RAPIDAPI_PROXY_SECRET", "").strip()
     valid_keys = [k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()]
     signed_enabled = is_paypal_configured() or bool(os.getenv("TOKEN_SIGNING_SECRET", "").strip())
